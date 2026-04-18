@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Hollow Purple</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700&family=Cinzel:wght@400&display=swap');
+*{margin:0;padding:0;box-sizing:border-box;}
+body{background:#000;overflow:hidden;width:100vw;height:100vh;font-family:'Cinzel',serif;}
+#video{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);opacity:0;pointer-events:none;}
+#canvas{position:absolute;top:0;left:0;width:100%;height:100%;}
+#loading{position:absolute;top:0;left:0;width:100%;height:100%;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;z-index:999;transition:opacity 1s;}
+#loading h1{font-family:'Cinzel Decorative',serif;font-size:clamp(22px,4vw,40px);letter-spacing:8px;background:linear-gradient(90deg,#ff2244,#bb44ff,#2244ff);-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
+#loadtxt{font-size:12px;letter-spacing:4px;color:#aaa;text-transform:uppercase;}
+.bar{width:220px;height:2px;background:rgba(255,255,255,0.1);border-radius:1px;overflow:hidden;}
+.bar-fill{height:100%;background:linear-gradient(90deg,#ff2244,#bb44ff,#2244ff);width:0%;transition:width 0.5s;}
+#hud{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;}
+#title{position:absolute;top:24px;left:50%;transform:translateX(-50%);font-family:'Cinzel Decorative',serif;font-size:clamp(14px,2.2vw,26px);letter-spacing:8px;color:#fff;text-shadow:0 0 40px #aa44ff,0 0 80px #aa44ff;white-space:nowrap;}
+#techname{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-family:'Cinzel Decorative',serif;font-size:clamp(24px,5vw,58px);letter-spacing:10px;color:#fff;text-shadow:0 0 60px #bb44ff,0 0 120px #bb44ff;opacity:0;transition:opacity 0.3s;white-space:nowrap;pointer-events:none;}
+#status{position:absolute;bottom:96px;left:50%;transform:translateX(-50%);font-size:11px;letter-spacing:4px;color:#fff;opacity:0.5;text-transform:uppercase;white-space:nowrap;}
+#chargebar{position:absolute;bottom:76px;left:50%;transform:translateX(-50%);width:240px;height:3px;background:rgba(255,255,255,0.1);border-radius:2px;overflow:hidden;}
+#chargefill{height:100%;width:0%;background:linear-gradient(90deg,#ff2244,#bb44ff,#2244ff);border-radius:2px;box-shadow:0 0 10px #bb44ff;transition:width 0.08s;}
+#hints{position:absolute;bottom:28px;left:50%;transform:translateX(-50%);display:flex;gap:28px;font-size:10px;letter-spacing:2px;color:#fff;opacity:0.35;white-space:nowrap;}
+.hint{display:flex;align-items:center;gap:5px;}
+.dot{width:7px;height:7px;border-radius:50%;}
+</style>
+</head>
+<body>
+<div id="loading">
+  <h1>Hollow Purple</h1>
+  <p id="loadtxt">Starting up...</p>
+  <div class="bar"><div class="bar-fill" id="barfill"></div></div>
+  <p style="font-size:10px;opacity:0.3;margin-top:2px;">Allow camera access when asked</p>
+</div>
+<video id="video" autoplay playsinline muted></video>
+<canvas id="canvas"></canvas>
+<div id="hud">
+  <div id="title">Hollow Purple</div>
+  <div id="techname">HOLLOW PURPLE</div>
+  <div id="status">Initializing...</div>
+  <div id="chargebar"><div id="chargefill"></div></div>
+  <div id="hints">
+    <div class="hint"><div class="dot" style="background:#ff2244;box-shadow:0 0 6px #ff2244"></div>Right Hand = Red</div>
+    <div class="hint"><div class="dot" style="background:#2244ff;box-shadow:0 0 6px #2244ff"></div>Left Hand = Blue</div>
+    <div class="hint"><div class="dot" style="background:#bb44ff;box-shadow:0 0 6px #bb44ff"></div>Clap Hands = Hollow Purple</div>
+  </div>
+</div>
+
+<!-- Single bundled mediapipe script - most reliable approach -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/holistic@0.5.1635989137/holistic.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1632090706/camera_utils.js" crossorigin="anonymous"></script>
+
+<script>
+const video=document.getElementById('video');
+const canvas=document.getElementById('canvas');
+const ctx=canvas.getContext('2d');
+const statusEl=document.getElementById('status');
+const chargeFill=document.getElementById('chargefill');
+const techname=document.getElementById('techname');
+const loading=document.getElementById('loading');
+const loadtxt=document.getElementById('loadtxt');
+const barfill=document.getElementById('barfill');
+
+let W=canvas.width=window.innerWidth;
+let H=canvas.height=window.innerHeight;
+window.addEventListener('resize',()=>{W=canvas.width=window.innerWidth;H=canvas.height=window.innerHeight;});
+
+// Hand positions from MediaPipe
+let leftHandPos=null, rightHandPos=null;
+let particles=[], shockwaves=[];
+let frame=0, charge=0;
+let hollowState='idle', hollowPhase=0;
+let hollowCX=0, hollowCY=0, flashAlpha=0;
+
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const lerp=(a,b,t)=>a+(b-a)*t;
+
+// Convert normalized mediapipe coords to screen coords
+function toScreen(lm){
+  return { x: W - lm.x*W, y: lm.y*H }; // flip X because video is mirrored
+}
+
+function spawnTrail(x,y,color){
+  particles.push({x,y,vx:rnd(-1.5,1.5),vy:rnd(-1.5,1.5),size:rnd(2,6),color,alpha:1,life:rnd(20,50),age:0,type:'trail'});
+}
+
+function spawnExplosion(x,y){
+  const cols=['#ff2244','#ff66aa','#bb44ff','#6622ff','#2244ff','#ffffff','#ffaaff'];
+  for(let i=0;i<350;i++){
+    const a=rnd(0,Math.PI*2),sp=rnd(3,18);
+    particles.push({x,y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,size:rnd(2,10),color:cols[Math.floor(Math.random()*cols.length)],alpha:1,life:rnd(60,150),age:0,type:'explode',drag:rnd(0.92,0.97)});
+  }
+}
+
+function addWave(x,y,color,max){shockwaves.push({x,y,r:5,maxR:max||300,alpha:1,color});}
+
+function drawGlow(x,y,color,r,a){
+  ctx.save();ctx.globalAlpha=a;
+  const g=ctx.createRadialGradient(x,y,0,x,y,r);
+  g.addColorStop(0,'#fff');g.addColorStop(0.12,color);g.addColorStop(0.45,color+'66');g.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();ctx.restore();
+}
+
+function triggerHollow(x,y){
+  hollowState='exploding';hollowPhase=0;hollowCX=x;hollowCY=y;
+  flashAlpha=1;charge=0;
+  spawnExplosion(x,y);
+  addWave(x,y,'#fff',Math.max(W,H)*1.5);
+  addWave(x,y,'#bb44ff',520);addWave(x,y,'#ff2244',360);addWave(x,y,'#2244ff',260);
+  techname.style.opacity='1';
+  setTimeout(()=>techname.style.opacity='0',2800);
+}
+
+function render(){
+  frame++;
+  ctx.clearRect(0,0,W,H);
+  // Draw mirrored camera feed
+  ctx.save();ctx.translate(W,0);ctx.scale(-1,1);ctx.drawImage(video,0,0,W,H);ctx.restore();
+  // Dark overlay
+  ctx.fillStyle='rgba(0,0,0,0.52)';ctx.fillRect(0,0,W,H);
+
+  const lp=leftHandPos, rp=rightHandPos;
+
+  // Atmosphere glow
+  if(rp){const g=ctx.createRadialGradient(rp.x,rp.y,0,rp.x,rp.y,300);g.addColorStop(0,'rgba(255,30,60,0.2)');g.addColorStop(1,'transparent');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);}
+  if(lp){const g=ctx.createRadialGradient(lp.x,lp.y,0,lp.x,lp.y,300);g.addColorStop(0,'rgba(30,60,255,0.2)');g.addColorStop(1,'transparent');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);}
+
+  if(hollowState==='idle'){
+    if(rp){spawnTrail(rp.x,rp.y,'#ff2244');drawGlow(rp.x,rp.y,'#ff2244',90*(1+0.1*Math.sin(frame*0.08)),0.9);}
+    if(lp){spawnTrail(lp.x,lp.y,'#2244ff');drawGlow(lp.x,lp.y,'#2244ff',90*(1+0.1*Math.sin(frame*0.08+1.5)),0.9);}
+    if(lp&&rp){
+      const mx=(lp.x+rp.x)/2,my=(lp.y+rp.y)/2;
+      const dist=Math.hypot(lp.x-rp.x,lp.y-rp.y);
+      ctx.save();ctx.strokeStyle='#bb44ff';ctx.lineWidth=2;ctx.shadowColor='#bb44ff';ctx.shadowBlur=20;
+      ctx.globalAlpha=0.35+0.2*Math.sin(frame*0.1);ctx.setLineDash([6,10]);
+      ctx.beginPath();ctx.moveTo(lp.x,lp.y);ctx.quadraticCurveTo(mx,my-dist*0.25,rp.x,rp.y);ctx.stroke();ctx.restore();
+      if(dist<140){charge=Math.min(charge+2.5,100);if(charge>=100)triggerHollow(mx,my);}
+      else charge=Math.max(charge-1.5,0);
+    } else charge=Math.max(charge-1.5,0);
+  }
+
+  chargeFill.style.width=charge+'%';
+
+  // Hollow explosion
+  if(hollowState==='exploding'){
+    hollowPhase++;
+    const t=hollowPhase,x=hollowCX,y=hollowCY;
+    const radius=Math.min(t*3,300),pulse=1+0.07*Math.sin(t*0.14);
+    const g=ctx.createRadialGradient(x,y,0,x,y,radius*pulse);
+    g.addColorStop(0,'#fff');g.addColorStop(0.06,'#ffddff');g.addColorStop(0.18,'#dd55ff');
+    g.addColorStop(0.4,'#7711bb66');g.addColorStop(0.75,'rgba(40,0,80,0.2)');g.addColorStop(1,'transparent');
+    ctx.save();ctx.globalAlpha=Math.min(t/18,1);ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,radius*pulse,0,Math.PI*2);ctx.fill();ctx.restore();
+    [1,0.82,0.65].forEach((sc,i)=>{ctx.save();ctx.globalAlpha=Math.max(0,0.75-i*0.22)*Math.min(t/20,1);ctx.strokeStyle=['#fff','#cc66ff','#8833ff'][i];ctx.lineWidth=3-i;ctx.shadowColor='#cc66ff';ctx.shadowBlur=25;ctx.beginPath();ctx.arc(x,y,radius*pulse*sc,0,Math.PI*2);ctx.stroke();ctx.restore();});
+    if(t>12){const vr=Math.min((t-12)*5,120);const vg=ctx.createRadialGradient(x,y,0,x,y,vr);vg.addColorStop(0,'rgba(0,0,0,0.98)');vg.addColorStop(0.55,'rgba(0,0,0,0.5)');vg.addColorStop(1,'transparent');ctx.save();ctx.globalAlpha=Math.min((t-12)/18,0.95);ctx.fillStyle=vg;ctx.beginPath();ctx.arc(x,y,vr,0,Math.PI*2);ctx.fill();ctx.restore();}
+    if(flashAlpha>0){ctx.save();ctx.globalAlpha=flashAlpha;ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H);ctx.restore();flashAlpha=Math.max(flashAlpha-0.055,0);}
+    if(t>110){hollowState='cooldown';techname.style.opacity='0';setTimeout(()=>{hollowState='idle';hollowPhase=0;},1800);}
+  }
+
+  // Particles
+  particles=particles.filter(p=>p.age<p.life);
+  for(const p of particles){
+    p.age++;p.x+=p.vx;p.y+=p.vy;
+    if(p.drag){p.vx*=p.drag;p.vy*=p.drag;}
+    const f=p.age/p.life;
+    p.alpha=p.type==='trail'?(1-f)*0.7:(1-f)*0.85;
+    ctx.save();ctx.globalAlpha=p.alpha;ctx.fillStyle=p.color;ctx.shadowColor=p.color;ctx.shadowBlur=p.size*3;
+    ctx.beginPath();ctx.arc(p.x,p.y,p.size*(1-f*0.4),0,Math.PI*2);ctx.fill();ctx.restore();
+  }
+
+  // Shockwaves
+  shockwaves=shockwaves.filter(s=>s.alpha>0.01);
+  for(const s of shockwaves){
+    s.r=lerp(s.r,s.maxR,0.065);s.alpha*=0.93;
+    ctx.save();ctx.globalAlpha=s.alpha*0.65;ctx.strokeStyle=s.color;ctx.lineWidth=2;ctx.shadowColor=s.color;ctx.shadowBlur=18;
+    ctx.beginPath();ctx.arc(s.x,s.y,s.r,0,Math.PI*2);ctx.stroke();ctx.restore();
+  }
+
+  // Status
+  if(hollowState==='exploding') statusEl.textContent='— HOLLOW PURPLE —';
+  else if(hollowState==='cooldown') statusEl.textContent='Cooldown...';
+  else if(!lp&&!rp) statusEl.textContent='Show both hands to the camera';
+  else if(lp&&rp){const d=Math.hypot(lp.x-rp.x,lp.y-rp.y);statusEl.textContent=d<140?`Charging... ${Math.round(charge)}%`:'Bring hands together to merge';}
+  else statusEl.textContent=rp?'Red active — now show left hand':'Blue active — now show right hand';
+
+  requestAnimationFrame(render);
+}
+
+// ── Init with MediaPipe Holistic (very reliable, single bundle) ──
+async function init(){
+  try {
+    loadtxt.textContent='Requesting camera...';
+    barfill.style.width='15%';
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video:{width:{ideal:1280},height:{ideal:720},facingMode:'user'}
+    });
+    video.srcObject=stream;
+    await new Promise(r=>{video.onloadedmetadata=r;});
+    video.play();
+
+    loadtxt.textContent='Loading hand tracking...';
+    barfill.style.width='40%';
+
+    const holistic = new Holistic({
+      locateFile: file => `https://cdn.jsdelivr.net/npm/@mediapipe/holistic@0.5.1635989137/${file}`
+    });
+
+    holistic.setOptions({
+      modelComplexity: 0,
+      smoothLandmarks: true,
+      minDetectionConfidence: 0.6,
+      minTrackingConfidence: 0.6
+    });
+
+    holistic.onResults(results => {
+      // Left hand landmarks (user's actual left = screen right due to mirror)
+      if(results.leftHandLandmarks){
+        const wrist = results.leftHandLandmarks[0];
+        rightHandPos = toScreen(wrist); // mirrored = right on screen
+      } else rightHandPos = null;
+
+      if(results.rightHandLandmarks){
+        const wrist = results.rightHandLandmarks[0];
+        leftHandPos = toScreen(wrist); // mirrored = left on screen
+      } else leftHandPos = null;
+    });
+
+    loadtxt.textContent='Warming up model...';
+    barfill.style.width='70%';
+
+    const camera = new Camera(video, {
+      onFrame: async () => {
+        await holistic.send({image: video});
+      },
+      width: 640,
+      height: 480
+    });
+
+    camera.start();
+
+    barfill.style.width='100%';
+    loadtxt.textContent='Ready!';
+
+    setTimeout(()=>{
+      loading.style.opacity='0';
+      setTimeout(()=>loading.style.display='none',1000);
+      statusEl.textContent='Show both hands to the camera';
+      render();
+    }, 1000);
+
+  } catch(err){
+    console.error(err);
+    if(err.name==='NotAllowedError'){
+      loadtxt.textContent='Camera blocked! Allow camera & refresh page.';
+    } else if(err.name==='NotFoundError'){
+      loadtxt.textContent='No camera found on this device.';
+    } else {
+      loadtxt.textContent='Error: '+err.message;
+    }
+    loadtxt.style.color='#ff4444';
+    barfill.style.background='#ff4444';
+  }
+}
+
+// Wait for MediaPipe scripts to fully load before init
+window.addEventListener('load', ()=>{
+  setTimeout(init, 300);
+});
+</script>
+</body>
+</html>
